@@ -175,7 +175,7 @@ function getTrackId(track) {
 function cleanTitle(raw) {
   return (raw || "")
     .replace(/\s*\[[a-zA-Z0-9_-]{8,}\]\s*/g, "")
-    .replace(/\s*\((Clipe Oficial|Video Clipe|Videoclipe Oficial|Official Video|Official Audio|Visualizer|Lyric Video Oficial)\)/gi, "")
+    .replace(/\s*\((Clipe Oficial\vert{}Video Clipe\vert{}Videoclipe Oficial\vert{}Official Video\vert{}Official Audio\vert{}Visualizer\vert{}Lyric Video Oficial)\)/gi, "")
     .trim();
 }
 
@@ -449,9 +449,12 @@ function renderPlaylist() {
   playlistEl.innerHTML = "";
 
   if (!list.length) {
+    const emptyMsg = !tracks.length
+      ? "Nenhuma música carregada no musicas.json."
+      : "Nenhuma música encontrada.";
     playlistEl.innerHTML = `
       <li class="glass-panel rounded-2xl border border-zinc-900 p-6 text-center text-sm text-zinc-500">
-        Nenhuma música encontrada.
+        ${emptyMsg}
       </li>`;
     return;
   }
@@ -600,4 +603,217 @@ function startCrossfadeToNext() {
       const durationMs = CROSSFADE_SECONDS * 1000;
 
       const step = (now) => {
-        if (!isCross
+        if (!isCrossfading) return;
+        const elapsed = now - startTime;
+        const t = Math.min(1, elapsed / durationMs);
+
+        audio.volume = Math.max(0, targetVolume * (1 - t));
+        fadeAudio.volume = Math.min(targetVolume, targetVolume * t);
+
+        if (t < 1 && !audio.paused) {
+          crossfadeFrameId = requestAnimationFrame(step);
+        } else {
+          const wasPaused = audio.paused;
+          audio.pause();
+          currentTrack = nextTrack;
+          currentTrackUrl = nextUrl;
+          titleEl.textContent = cleanTitle(nextTrack.title);
+          genreEl.textContent = nextTrack.genre;
+          updateCoverVisual(nextTrack);
+
+          const resumeTime = fadeAudio.currentTime;
+          audio.src = nextUrl;
+          audio.volume = targetVolume;
+          audio.currentTime = resumeTime;
+
+          fadeAudio.pause();
+          fadeAudio.currentTime = 0;
+          fadeAudio.volume = 0;
+          isCrossfading = false;
+
+          if (!wasPaused) {
+            audio.play().then(() => updatePlayUI(true)).catch(() => updatePlayUI(false));
+          }
+          updateLikeButtonUI();
+          updateMediaSession();
+          saveStateToStorage();
+          renderPlaylist();
+        }
+      };
+
+      crossfadeFrameId = requestAnimationFrame(step);
+    })
+    .catch(() => {
+      isCrossfading = false;
+      audio.volume = targetVolume;
+      playTrack(nextTrack);
+    });
+}
+
+btnPlay.onclick = () => {
+  if (!audio.src) {
+    if (savedLastSession && savedLastSession.trackId) {
+      const lastTrack = tracks.find((t) => getTrackId(t) === savedLastSession.trackId);
+      if (lastTrack) {
+        playTrack(lastTrack, { startAt: savedLastSession.currentTime, autoPlay: true });
+        return;
+      }
+    }
+    const list = getFilteredTracks();
+    if (list.length) playTrack(list[0]);
+    return;
+  }
+  if (audio.paused) {
+    audio.play();
+  } else {
+    cancelCrossfade();
+    audio.pause();
+  }
+};
+
+btnLikeCurrent.onclick = () => {
+  if (currentTrack) toggleLikeTrack(currentTrack);
+};
+
+volumeSlider.addEventListener("input", () => {
+  targetVolume = Number(volumeSlider.value) / 100;
+  updateVolumeVisual();
+  saveStateToStorage();
+});
+
+btnCrossfadeToggle.onclick = () => {
+  crossfadeEnabled = !crossfadeEnabled;
+  if (!crossfadeEnabled) cancelCrossfade();
+  saveStateToStorage();
+  syncToggleButtonsUI();
+};
+
+audio.addEventListener("play", () => {
+  updatePlayUI(true);
+  updateMediaSession();
+});
+
+audio.addEventListener("pause", () => {
+  updatePlayUI(false);
+  saveStateToStorage();
+});
+
+audio.addEventListener("timeupdate", () => {
+  if (!audio.duration) return;
+  progressBar.max = Math.floor(audio.duration);
+  progressBar.value = Math.floor(audio.currentTime);
+  currentTimeEl.textContent = formatTime(audio.currentTime);
+  durationEl.textContent = formatTime(audio.duration);
+  updateProgressVisual();
+
+  const remaining = audio.duration - audio.currentTime;
+  if (
+    crossfadeEnabled &&
+    !isLoop &&
+    !isCrossfading &&
+    !audio.paused &&
+    audio.duration > CROSSFADE_SECONDS + 2 &&
+    remaining <= CROSSFADE_SECONDS &&
+    remaining > 0.15
+  ) {
+    startCrossfadeToNext();
+  }
+
+  if (Math.floor(audio.currentTime) % 3 === 0) {
+    saveStateToStorage();
+  }
+});
+
+progressBar.addEventListener("input", () => {
+  cancelCrossfade();
+  audio.currentTime = progressBar.value;
+  updateProgressVisual();
+  saveStateToStorage();
+});
+
+document.getElementById("btn-prev").onclick = () => {
+  cancelCrossfade();
+  const list = getFilteredTracks();
+  if (!list.length) return;
+  const idx = list.findIndex((t) => toStreamUrl(t) === currentTrackUrl);
+  const prevIdx = idx <= 0 ? list.length - 1 : idx - 1;
+  playTrack(list[prevIdx]);
+};
+
+document.getElementById("btn-next").onclick = () => {
+  cancelCrossfade();
+  const nextTrack = getNextTrackInSequence();
+  if (nextTrack) playTrack(nextTrack);
+};
+
+btnShuffle.onclick = () => {
+  isShuffle = !isShuffle;
+  saveStateToStorage();
+  syncToggleButtonsUI();
+};
+
+btnLoop.onclick = () => {
+  isLoop = !isLoop;
+  audio.loop = isLoop;
+  if (isLoop) cancelCrossfade();
+  saveStateToStorage();
+  syncToggleButtonsUI();
+};
+
+audio.addEventListener("ended", () => {
+  if (isCrossfading) return;
+  if (!isLoop) {
+    const nextTrack = getNextTrackInSequence();
+    if (nextTrack) playTrack(nextTrack);
+  }
+});
+
+searchInput.addEventListener("input", (e) => {
+  searchQuery = e.target.value;
+  renderPlaylist();
+});
+
+async function loadTracks() {
+  try {
+    titleEl.textContent = "Carregando músicas...";
+    const res = await fetch("./musicas.json", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const parsed = await res.json();
+    if (!Array.isArray(parsed)) throw new Error("JSON inválido");
+    tracks = parsed;
+
+    loadStateFromStorage();
+    applyThemeColors(themeBrand, themeAccent);
+
+    if (savedLastSession && savedLastSession.trackId) {
+      const lastTrack = tracks.find((t) => getTrackId(t) === savedLastSession.trackId);
+      if (lastTrack) {
+        currentTrack = lastTrack;
+        currentTrackUrl = toStreamUrl(lastTrack);
+        updateCoverVisual(lastTrack);
+        titleEl.textContent = `${cleanTitle(lastTrack.title)} (${formatTime(savedLastSession.currentTime)})`;
+        genreEl.textContent = lastTrack.genre;
+      } else {
+        titleEl.textContent = "Toque em uma música";
+      }
+    } else {
+      titleEl.textContent = "Toque em uma música";
+    }
+
+    updateProgressVisual();
+    syncToggleButtonsUI();
+    renderFilters();
+    renderPlaylist();
+  } catch (err) {
+    loadStateFromStorage();
+    applyThemeColors(themeBrand, themeAccent);
+    titleEl.textContent = `Falha no musicas.json (${err.message})`;
+    updateProgressVisual();
+    syncToggleButtonsUI();
+    renderFilters();
+    renderPlaylist();
+    console.error(err);
+  }
+}
+
+loadTracks();
