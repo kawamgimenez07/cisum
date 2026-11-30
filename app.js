@@ -1,4 +1,4 @@
-const genres = ["Todos", "Curtidas", "Traps", "Rap", "Funk", "MPB", "Sertanejo", "Rock"];
+const genres = ["Todos", "Curtidas", "Traps", "Rap", "Funk", "MPB", "Sertanejo", "Rock", "Geek"];
 
 const colorPresets = [
   { name: "Roxo cisum", brand: "#2d1c7f", accent: "#6d5dfc" },
@@ -399,7 +399,9 @@ function getFilteredTracks() {
   return tracks.filter((t) => {
     const matchesGenre =
       currentGenre === "Todos" ||
-      (currentGenre === "Curtidas" ? likedIds.has(getTrackId(t)) : t.genre === currentGenre);
+      (currentGenre === "Curtidas"
+        ? likedIds.has(getTrackId(t))
+        : (t.genre || "").toLowerCase() === currentGenre.toLowerCase());
     const matchesSearch =
       !searchQuery ||
       cleanTitle(t.title).toLowerCase().includes(searchQuery.toLowerCase());
